@@ -9,12 +9,19 @@ export const AI_GATE = 'AI-GATE' as const
 export const AI_NODES = 'AI-NODES' as const
 export type GateName = typeof GENERAL_GATE | typeof AI_GATE | typeof AI_NODES
 export type GateState = { selected: string | null; options: string[] }
+export type RouteControl = {
+  selected: boolean | null
+  canEnable: boolean
+  canDisable: boolean
+  reason: 'gate' | 'group' | 'mode' | 'node' | null
+}
+export type Controls = { select: boolean; general: RouteControl; ai: RouteControl }
 export type Snapshot = {
   issue: Issue | null
   /** Controller mode/selection hint only; never an assertion of traffic protection. */
   enabled: boolean
   aiEnabled: boolean
-  controlsReady: boolean
+  controls: Controls
   mode: Mode | null
   activeProxy: string | null
   activeDelay: number | null
@@ -109,15 +116,6 @@ export function gateState(value: unknown, group: GateName): GateState | null {
   }
 }
 
-
-export function gatesReady(state: Pick<Snapshot, 'group' | 'generalGate' | 'aiGate' | 'aiNodes'>): boolean {
-  const exact = (gate: GateState | null, a: string, b: string) =>
-    gate !== null && gate.options.length === 2 && gate.options.includes(a) && gate.options.includes(b)
-  // The documented routing layout refers to the literal PROXY group. A
-  // differently configured manual group is readable but not safe to command.
-  return state.group === 'PROXY' && exact(state.generalGate, 'PROXY', 'DIRECT') &&
-    exact(state.aiGate, 'AI-NODES', 'REJECT') && state.aiNodes !== null
-}
 
 export function subscriptionNode(state: Pick<Snapshot, 'providers'>, name: string | null): boolean {
   return name !== null && state.providers.some(provider =>

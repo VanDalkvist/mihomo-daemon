@@ -1,5 +1,6 @@
-import { AI_GATE, AI_NODES, GENERAL_GATE, delay, gateState, gatesReady, mode, node, providers, record, selector, subscriptionNode, text } from './contracts.ts'
+import { AI_GATE, AI_NODES, GENERAL_GATE, delay, gateState, mode, node, providers, record, selector, text } from './contracts.ts'
 import type { Snapshot, VpnPort } from './contracts.ts'
+import { controlPolicy } from './policy.ts'
 import type { MihomoClient } from 'mihomo-daemon/client'
 
 export class MihomoAdapter implements VpnPort {
@@ -39,18 +40,14 @@ export class MihomoAdapter implements VpnPort {
       const generalGate = gateState(proxies, GENERAL_GATE)
       const aiGate = gateState(proxies, AI_GATE)
       const aiNodes = gateState(proxies, AI_NODES)
-      const controlsReady = gatesReady({group, generalGate, aiGate, aiNodes})
       const aiProxy = aiNodes?.selected ?? null
-      return {
+      const facts: Omit<Snapshot, 'controls' | 'enabled' | 'aiEnabled'> = {
         issue: null, group, version: text(record(version).version), mode: currentMode,
-        enabled: controlsReady && currentMode === 'rule' && generalGate?.selected === 'PROXY' && currentNode !== undefined,
-        aiEnabled: controlsReady && currentMode === 'rule' && aiGate?.selected === 'AI-NODES' &&
-          aiProxy !== null && Boolean(aiNodes?.options.includes(aiProxy)) && subscriptionNode({providers:list}, aiProxy),
-        controlsReady,
         activeProxy: selected.selected, activeDelay: currentNode?.delay ?? null, providers: list,
         generalGate, aiGate, aiNodes, aiProxy,
         tunEnabled: typeof tun === 'boolean' ? tun : null,
       }
+      return { ...facts, ...controlPolicy(facts) }
     } finally { abort.abort() }
   }
 
