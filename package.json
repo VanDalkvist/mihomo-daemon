@@ -1,6 +1,6 @@
 {
   "name": "mihomo-daemon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,7 @@
     "node": ">=26"
   },
   "scripts": {
-    "test": "node --test --test-timeout=30000 test/*.test.ts",
+    "test": "node --test --test-timeout=30000 test/*.test.ts modules/vpn-control/*.test.ts",
     "check": "node scripts/check.ts"
   },
   "exports": {
@@ -16,6 +16,7 @@
     "./client": "./src/client.ts",
     "./connection": "./src/connection.ts",
     "./contracts": "./src/contracts.ts",
-    "./runtime": "./src/runtime.ts"
+    "./runtime": "./src/runtime.ts",
+    "./vpn-control": "./modules/vpn-control/index.ts"
   }
 }
