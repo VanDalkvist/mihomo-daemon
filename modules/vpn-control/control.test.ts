@@ -7,8 +7,8 @@ import { MihomoAdapter, VpnService } from 'mihomo-daemon/vpn-control'
 
 const A='Demo / Unicode 🇫🇮', B='Demo B', STATIC='Local leaf'
 const signal=()=>new AbortController().signal
-async function fixture() {
-  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, staticAi:false, missing:false, missingGeneral:false, missingAi:false, missingNodes:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
+async function fixture(group='PROXY') {
+  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, staticAi:false, missing:false, missingGeneral:false, missingAi:false, missingNodes:false, malformedAi:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
   const server=createServer(async (req,res)=>{
     const path=decodeURIComponent(req.url!.split('?')[0]!)
     const method=req.method!
@@ -19,7 +19,7 @@ async function fixture() {
     if(method!=='GET'){
       if(state.fail===path){res.writeHead(503).end();return}
       if(path==='/configs')state.mode=body.mode
-      else if(path==='/proxies/PROXY')state.selected=body.name
+      else if(path==='/proxies/PROXY'||path==='/proxies/CUSTOM')state.selected=body.name
       else if(path==='/proxies/GENERAL-GATE')state.general=body.name
       else if(path==='/proxies/AI-GATE')state.ai=body.name
       else if(path==='/proxies/AI-NODES')state.aiNode=body.name
@@ -28,11 +28,12 @@ async function fixture() {
       res.writeHead(204).end();return
     }
     const selector=(now:string|null,all:string[])=>({type:'Selector',now,all})
-    const proxies:Record<string,unknown>={PROXY:selector(state.selected,[A,B,STATIC,'DIRECT','REJECT']),[STATIC]:{type:'Http',history:[]}}
+    const proxies:Record<string,unknown>={PROXY:selector(state.selected,[A,B,STATIC,'DIRECT','REJECT']),CUSTOM:selector(state.selected,[A,B,STATIC]),[STATIC]:{type:'Http',history:[]}}
     if(!state.missing)Object.assign(proxies,{'GENERAL-GATE':selector(state.general,['PROXY','DIRECT']),'AI-GATE':selector(state.ai,['AI-NODES','REJECT']),'AI-NODES':selector(state.aiNode,state.staticAi?[A,B,STATIC]:[A,B])})
     if(state.missingGeneral)delete proxies['GENERAL-GATE']
     if(state.missingAi)delete proxies['AI-GATE']
     if(state.missingNodes)delete proxies['AI-NODES']
+    if(state.malformedAi)proxies['AI-GATE']=true
     const values:Record<string,unknown>={
       '/version':{version:'1.0'},
       '/configs':{mode:state.mode,tun:{enable:true},secret:'synthetic-secret'},
@@ -45,93 +46,109 @@ async function fixture() {
   })
   server.listen(0,'127.0.0.1');await once(server,'listening')
   const address=server.address() as {port:number}
-  const client=new MihomoClient({baseUrl:'http://127.0.0.1:'+address.port,secret:'',group:'PROXY'},fetch)
-  const service=new VpnService(new MihomoAdapter(client))
-  return {state,service,close:()=>{server.closeAllConnections();server.close()}}
+  const client=new MihomoClient({baseUrl:'http://127.0.0.1:'+address.port,secret:'',group},fetch)
+  const adapter=new MihomoAdapter(client)
+  const service=new VpnService(adapter)
+  return {state,service,adapter,close:()=>{server.closeAllConnections();server.close()}}
 }
-test('real HTTP: subscriptions, ungrouped leaf, history, direct-mode read and privacy',async t=>{
+const writes=(f:Awaited<ReturnType<typeof fixture>>)=>f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path)
+test('native read projects only domain fields; adapter returns observed facts; no version request',async t=>{
   const f=await fixture();t.after(f.close);f.state.mode='direct'
+  const facts=await f.adapter.read(signal())
+  assert.equal(Object.hasOwn(facts,'controls'),false)
   const result=await f.service.read(signal())
-  assert.equal(result.mode,'direct');assert.equal(result.enabled,false);assert.equal(result.activeDelay,42)
+  assert.equal(result.mode,'direct');assert.equal(result.controls.general.selected,null);assert.equal(result.activeDelay,42)
   assert.deepEqual(result.providers.map(p=>p.nodes.map(n=>n.name)),[[A],[B],[STATIC]])
   assert.equal(result.providers[1]!.nodes[0]!.delay,null)
+  for(const key of ['generalGate','aiGate','aiNodes','enabled','aiEnabled','version','issue','aiProxy'])assert.equal(Object.hasOwn(result,key),false)
   assert.ok(!JSON.stringify(result).includes('synthetic-private-url'));assert.ok(!JSON.stringify(result).includes('synthetic-secret'))
-  assert.ok(f.state.calls.every(c=>c.method==='GET'))
+  assert.ok(f.state.calls.every(c=>c.method==='GET'&&c.path!=='/version'))
 })
-test('real HTTP: first choice in Direct prepares selectors before Rule; mirror and preserve AI gate',async t=>{
+test('server selection writes one selector even with full topology, preserves mode and both routes',async t=>{
   const f=await fixture();t.after(f.close);Object.assign(f.state,{mode:'direct',selected:null,general:'DIRECT',ai:'REJECT'})
   const result=await f.service.select(B,signal())
-  assert.equal(result.activeProxy,B);assert.equal(result.aiProxy,B);assert.equal(result.mode,'rule');assert.equal(result.aiGate?.selected,'REJECT')
-  assert.deepEqual(f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path),['/proxies/PROXY','/proxies/AI-NODES','/proxies/GENERAL-GATE','/configs'])
+  assert.equal(result.activeProxy,B);assert.equal(result.aiSelection.selected,A);assert.equal(result.mode,'direct')
+  assert.equal(f.state.general,'DIRECT');assert.equal(f.state.ai,'REJECT')
+  assert.deepEqual(writes(f),['/proxies/PROXY'])
 })
-test('general and AI toggles independent; static selection leaves AI node unchanged',async t=>{
+test('ordinary and AI gate actions are independent, and AI node selection is explicit',async t=>{
   const f=await fixture();t.after(f.close)
-  await f.service.power(false,signal());assert.equal(f.state.general,'DIRECT');assert.equal(f.state.ai,'AI-NODES')
-  await f.service.aiPower(false,signal());assert.equal(f.state.ai,'REJECT');assert.equal(f.state.general,'DIRECT')
-  await f.service.select(STATIC,signal());assert.equal(f.state.aiNode,A);assert.equal(f.state.ai,'REJECT');assert.equal(f.state.general,'PROXY')
-  assert.ok(f.state.calls.every(c=>c.path!=='/configs'||c.method==='GET'))
+  assert.equal((await f.service.power(false,signal())).controls.general.selected,false)
+  assert.equal(f.state.ai,'AI-NODES')
+  assert.equal((await f.service.aiPower(false,signal())).controls.ai.selected,false)
+  assert.equal(f.state.general,'DIRECT')
+  await f.service.select(STATIC,signal());assert.equal(f.state.aiNode,A);assert.equal(f.state.general,'DIRECT')
+  const after=await f.service.selectAi(B,signal());assert.equal(after.aiSelection.selected,B);assert.equal(after.activeProxy,STATIC)
+  assert.equal(f.state.ai,'REJECT')
+  await f.service.aiPower(true,signal())
+  assert.deepEqual(writes(f),['/proxies/GENERAL-GATE','/proxies/AI-GATE','/proxies/PROXY','/proxies/AI-NODES','/proxies/AI-GATE'])
 })
-test('invalid name: no writes; partial layout permits only manual selection',async t=>{
-  const f=await fixture();t.after(f.close)
+test('invalid or static AI choice and unsupported gate operations perform no writes',async t=>{
+  const f=await fixture();t.after(f.close);f.state.staticAi=true
   await assert.rejects(f.service.select('DIRECT',signal()))
-  assert.ok(f.state.calls.every(c=>c.method==='GET'))
-  f.state.missing=true;f.state.calls.length=0
+  await assert.rejects(f.service.selectAi(STATIC,signal()))
+  assert.deepEqual(writes(f),[])
+  f.state.missing=true
   const after=await f.service.select(B,signal())
-  assert.equal(after.activeProxy,B);assert.equal(after.mode,'rule')
-  assert.equal(after.controls.select,true)
+  assert.equal(after.activeProxy,B);assert.equal(after.mode,'rule');assert.equal(after.controls.select,true)
   assert.equal(after.controls.general.canEnable,false);assert.equal(after.controls.ai.canDisable,false)
-  await assert.rejects(f.service.power(false,signal()))
-  await assert.rejects(f.service.aiPower(false,signal()))
-  assert.deepEqual(f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path),['/proxies/PROXY'])
+  await assert.rejects(f.service.power(false,signal()));await assert.rejects(f.service.aiPower(false,signal()))
+  assert.deepEqual(writes(f),['/proxies/PROXY'])
 })
-test('partial write is uncertain, stops later effects and does not retry',async t=>{
-  const f=await fixture();t.after(f.close);f.state.mode='direct';f.state.fail='/proxies/AI-NODES'
+test('failed write is uncertain; no replay',async t=>{
+  const f=await fixture();t.after(f.close);f.state.fail='/proxies/PROXY'
   await assert.rejects(f.service.select(B,signal()),/не подтверждено/)
-  assert.equal(f.state.selected,B);assert.equal(f.state.aiNode,A);assert.equal(f.state.mode,'direct')
-  assert.equal(f.state.calls.filter(c=>c.method==='PUT'&&c.path==='/proxies/AI-NODES').length,1)
+  assert.equal(f.state.selected,A);assert.equal(f.state.aiNode,A)
+  assert.deepEqual(writes(f),['/proxies/PROXY'])
 })
 test('lost acknowledgement reconciles observed state; no extra writes',async t=>{
   const f=await fixture();t.after(f.close);f.state.lost='/proxies/GENERAL-GATE'
-  const after=await f.service.power(false,signal());assert.equal(after.generalGate?.selected,'DIRECT')
-  assert.equal(f.state.calls.filter(c=>c.method==='PUT').length,1)
+  assert.equal((await f.service.power(false,signal())).controls.general.selected,false)
+  assert.deepEqual(writes(f),['/proxies/GENERAL-GATE'])
 })
 test('latency probe does not mutate mode or gates; unknown stays null',async t=>{
   const f=await fixture();t.after(f.close)
   const delays=await f.service.probe(signal());assert.equal(delays[A],37);assert.equal(delays[B],null)
-  assert.ok(f.state.calls.every(c=>c.method==='GET'))
+  assert.deepEqual(writes(f),[])
 })
-
-test('static proxy cannot be mirrored or enable AI even when misconfigured into AI-NODES',async t=>{
-  const f=await fixture();t.after(f.close);f.state.staticAi=true
-  await f.service.select(STATIC,signal());assert.equal(f.state.aiNode,A)
-  f.state.aiNode=STATIC;f.state.ai='REJECT';f.state.calls.length=0
-  await assert.rejects(f.service.aiPower(true,signal()))
-  assert.ok(f.state.calls.every(c=>c.method==='GET'))
-})
-
-test('general control independent of missing AI gate; selection preserves route in partial layout',async t=>{
-  const f=await fixture();t.after(f.close);f.state.missingAi=true
+test('malformed optional gate leaves independent manual and general control usable',async t=>{
+  const f=await fixture();t.after(f.close);f.state.malformedAi=true
   const before=await f.service.read(signal())
   assert.equal(before.controls.general.canDisable,true);assert.equal(before.controls.ai.canDisable,false)
-  await f.service.power(false,signal());f.state.calls.length=0
-  const after=await f.service.select(B,signal())
-  assert.equal(after.activeProxy,B);assert.equal(after.controls.general.selected,false)
-  assert.deepEqual(f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path),['/proxies/PROXY'])
-  assert.equal((await f.service.power(true,signal())).enabled,true)
+  await f.service.power(false,signal());await f.service.select(B,signal())
+  assert.equal(f.state.general,'DIRECT')
+  assert.deepEqual(writes(f),['/proxies/GENERAL-GATE','/proxies/PROXY'])
 })
-test('AI off works without AI-NODES and independent of missing general gate; on requires node',async t=>{
+test('AI off works without AI-NODES or general gate; on requires an eligible node',async t=>{
   const f=await fixture();t.after(f.close);f.state.missingGeneral=true;f.state.missingNodes=true
   const before=await f.service.read(signal())
   assert.equal(before.controls.ai.selected,true);assert.equal(before.controls.ai.canDisable,true);assert.equal(before.controls.ai.canEnable,false)
   await assert.rejects(f.service.aiPower(true,signal()))
-  const after=await f.service.aiPower(false,signal())
-  assert.equal(after.controls.ai.selected,false)
-  assert.deepEqual(f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path),['/proxies/AI-GATE'])
+  assert.equal((await f.service.aiPower(false,signal())).controls.ai.selected,false)
+  assert.deepEqual(writes(f),['/proxies/AI-GATE'])
 })
-test('partial topology outside Rule never changes mode or gates',async t=>{
-  const f=await fixture();t.after(f.close);f.state.missingAi=true;f.state.mode='direct'
-  const after=await f.service.select(B,signal())
-  assert.equal(after.activeProxy,B);assert.equal(after.mode,'direct');assert.equal(after.controls.general.canEnable,false)
-  await assert.rejects(f.service.power(true,signal()))
-  assert.deepEqual(f.state.calls.filter(c=>c.method!=='GET').map(c=>c.path),['/proxies/PROXY'])
+test('full topology outside Rule cannot restore mode or activate a static AI node',async t=>{
+  const f=await fixture();t.after(f.close);f.state.staticAi=true;f.state.aiNode=STATIC
+  for(const mode of ['direct','global']){
+    f.state.mode=mode
+    const before=await f.service.read(signal())
+    assert.equal(before.controls.general.canEnable,false);assert.equal(before.controls.ai.canDisable,false)
+    await assert.rejects(f.service.power(false,signal()));await assert.rejects(f.service.aiPower(true,signal()))
+  }
+  assert.deepEqual(writes(f),[])
+})
+test('reserved manual group cannot alias an AI write; custom independent group is supported',async t=>{
+  const f=await fixture('AI-NODES');t.after(f.close)
+  assert.equal((await f.service.read(signal())).controls.select,false)
+  await assert.rejects(f.service.select(B,signal()));await assert.rejects(f.service.selectAi(B,signal()))
+  assert.deepEqual(writes(f),[])
+  const custom=await fixture('CUSTOM');t.after(custom.close)
+  assert.equal((await custom.service.select(B,signal())).activeProxy,B)
+  assert.equal((await custom.service.read(signal())).controls.general.canEnable,false)
+  assert.deepEqual(writes(custom),['/proxies/CUSTOM'])
+})
+test('same explicit state is a read-only no-op',async t=>{
+  const f=await fixture();t.after(f.close)
+  await f.service.select(A,signal());await f.service.selectAi(A,signal());await f.service.power(true,signal());await f.service.aiPower(true,signal())
+  assert.deepEqual(writes(f),[])
 })

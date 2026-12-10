@@ -1,19 +1,87 @@
-import { AI_GATE, AI_NODES, GENERAL_GATE, delay, gateState, mode, node, providers, record, selector, text } from './contracts.ts'
-import type { Snapshot, VpnPort } from './contracts.ts'
-import { controlPolicy } from './policy.ts'
+import { AI_GATE, AI_NODES, GENERAL_GATE } from './contracts.ts'
+import type { ObservedVpnState, VpnPort, Mode, Node, Provider, GateState } from './contracts.ts'
+import { MihomoError as VpnError } from 'mihomo-daemon/contracts'
 import type { MihomoClient } from 'mihomo-daemon/client'
+
+function record(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new VpnError('invalid', 'Mihomo вернул некорректные данные')
+  return value as Record<string, unknown>
+}
+
+function text(value: unknown): string {
+  if (typeof value !== 'string' || !value.length || value.length > 4096 || /[\u0000-\u001f\u007f]/u.test(value))
+    throw new VpnError('invalid', 'Mihomo вернул некорректную строку')
+  return value
+}
+
+function mode(value: unknown): Mode {
+  if (value !== 'rule' && value !== 'direct' && value !== 'global')
+    throw new VpnError('invalid', 'Mihomo вернул неизвестный режим')
+  return value
+}
+
+function delay(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+function node(value: unknown): Node {
+  const raw = record(value)
+  if (raw.history !== undefined && !Array.isArray(raw.history))
+    throw new VpnError('invalid', 'Mihomo вернул некорректную историю задержек')
+  const history = raw.history as unknown[] | undefined
+  const last = history?.at(-1)
+  return {
+    name: text(raw.name),
+    type: text(raw.type),
+    delay: last === undefined ? null : delay(record(last).delay),
+  }
+}
+
+function providers(value: unknown, selectable: string[]): Provider[] {
+  const raw = record(record(value).providers)
+  const allowed = new Set(selectable)
+  const excluded = new Set(['DIRECT', 'REJECT', 'REJECT-DROP'])
+  return Object.entries(raw).flatMap(([id, item]) => {
+    const provider = record(item)
+    if (provider.vehicleType === 'Compatible') return []
+    if (!Array.isArray(provider.proxies))
+      throw new VpnError('invalid', 'Mihomo вернул некорректный список серверов')
+    const nodes = provider.proxies.map(node).filter(n =>
+      allowed.has(n.name) && !excluded.has(n.name) && !['dns', 'compatible', 'direct', 'reject', 'reject-drop', 'selector', 'urltest', 'fallback', 'loadbalance', 'relay'].includes(n.type.toLowerCase()),
+    )
+    return [{ id: text(id), name: provider.name === undefined ? text(id) : text(provider.name), kind: 'subscription' as const, nodes: [...new Map(nodes.map(n => [n.name, n])).values()] }]
+  })
+}
+
+function selector(value: unknown, group: string) {
+  const raw = record(record(record(value).proxies)[group])
+  if (raw.type !== 'Selector' || !Array.isArray(raw.all) || raw.all.some(v => typeof v !== 'string' || !v.length || v.length > 4096))
+    throw new VpnError('invalid', 'Группа VPN должна быть ручным селектором Mihomo')
+  const selected = raw.now == null ? null : text(raw.now)
+  return { selected, names: [...new Set(raw.all as string[])] }
+}
+
+function gateState(value: unknown, group: string): GateState | null {
+  const candidate = record(record(value).proxies)[group]
+  if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+  const raw = candidate as Record<string, unknown>
+  if (raw.type !== 'Selector' || !Array.isArray(raw.all) || raw.all.some(v => typeof v !== 'string' || !v.length || v.length > 4096 || /[\u0000-\u001f\u007f]/u.test(v))) return null
+  const options = raw.all as string[]
+  if (raw.now != null && (typeof raw.now !== 'string' || !options.includes(raw.now))) return null
+  return { selected: (raw.now as string | null | undefined) ?? null, options }
+}
 
 export class MihomoAdapter implements VpnPort {
   private readonly client: Pick<MihomoClient, 'connection' | 'request'>
   constructor(client: Pick<MihomoClient, 'connection' | 'request'>) { this.client = client }
 
-  async read(signal: AbortSignal): Promise<Snapshot> {
+  async read(signal: AbortSignal): Promise<ObservedVpnState> {
     const group = this.client.connection.group
     const abort = new AbortController()
     const joined = AbortSignal.any([signal, abort.signal])
     try {
-      const [version, config, proxies, sources] = await Promise.all([
-        this.client.request('/version', joined),
+      const [config, proxies, sources] = await Promise.all([
         this.client.request('/configs', joined),
         this.client.request('/proxies', joined),
         this.client.request('/providers/proxies', joined),
@@ -40,14 +108,12 @@ export class MihomoAdapter implements VpnPort {
       const generalGate = gateState(proxies, GENERAL_GATE)
       const aiGate = gateState(proxies, AI_GATE)
       const aiNodes = gateState(proxies, AI_NODES)
-      const aiProxy = aiNodes?.selected ?? null
-      const facts: Omit<Snapshot, 'controls' | 'enabled' | 'aiEnabled'> = {
-        issue: null, group, version: text(record(version).version), mode: currentMode,
+      return {
+        group, mode: currentMode,
         activeProxy: selected.selected, activeDelay: currentNode?.delay ?? null, providers: list,
-        generalGate, aiGate, aiNodes, aiProxy,
+        generalGate, aiGate, aiNodes,
         tunEnabled: typeof tun === 'boolean' ? tun : null,
       }
-      return { ...facts, ...controlPolicy(facts) }
     } finally { abort.abort() }
   }
 
@@ -55,12 +121,12 @@ export class MihomoAdapter implements VpnPort {
     await this.client.request(`/proxies/${encodeURIComponent(this.client.connection.group)}`, signal, 'PUT', { name })
   }
 
-  async setMode(value: 'rule', signal: AbortSignal): Promise<void> {
-    await this.client.request('/configs', signal, 'PATCH', { mode: value })
+  async setGeneralRoute(enabled: boolean, signal: AbortSignal): Promise<void> {
+    await this.client.request('/proxies/' + GENERAL_GATE, signal, 'PUT', { name: enabled ? 'PROXY' : 'DIRECT' })
   }
 
-  async setGate(group: typeof GENERAL_GATE | typeof AI_GATE, selected: 'PROXY' | 'DIRECT' | 'REJECT' | 'AI-NODES', signal: AbortSignal): Promise<void> {
-    await this.client.request(`/proxies/${encodeURIComponent(group)}`, signal, 'PUT', { name: selected })
+  async setAiRoute(enabled: boolean, signal: AbortSignal): Promise<void> {
+    await this.client.request('/proxies/' + AI_GATE, signal, 'PUT', { name: enabled ? 'AI-NODES' : 'REJECT' })
   }
 
   async selectAiNode(name: string, signal: AbortSignal): Promise<void> {

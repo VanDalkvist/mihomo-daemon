@@ -1,35 +1,31 @@
-import { subscriptionNode } from './contracts.ts'
-import type { Snapshot, Controls, GateState, RouteControl } from './contracts.ts'
+import { AI_GATE, AI_NODES, GENERAL_GATE } from './contracts.ts'
+import type { ObservedVpnState, Snapshot, GateState, RouteControl } from './contracts.ts'
 
-type Facts = Pick<Snapshot, 'group' | 'mode' | 'activeProxy' | 'providers' | 'generalGate' | 'aiGate' | 'aiNodes'>
 const exact = (gate: GateState | null, a: string, b: string) =>
   gate !== null && gate.options.length === 2 && gate.options.includes(a) && gate.options.includes(b)
-export const hasNode = (state: Facts, name: string | null) =>
-  name !== null && state.providers.some(provider => provider.nodes.some(node => node.name === name))
-const generalReady = (state: Facts) => state.group === 'PROXY' && exact(state.generalGate, 'PROXY', 'DIRECT')
-const aiReady = (state: Facts) => exact(state.aiGate, 'AI-NODES', 'REJECT')
-export const coordinatedLayout = (state: Facts) => generalReady(state) && aiReady(state) && state.aiNodes !== null
-const eligibleAi = (state: Facts) => {
-  const name = state.aiNodes?.selected ?? null
-  return name !== null && !!state.aiNodes?.options.includes(name) && subscriptionNode(state, name)
-}
-function route(state: Facts, gate: GateState | null, on: string, off: string, ready: boolean, nodeReady: boolean, reason: RouteControl['reason']): RouteControl {
-  const selected = ready && state.mode === 'rule'
-    ? gate?.selected === on ? true : gate?.selected === off ? false : null
-    : null
-  // Only a completely recognized topology may restore Rule implicitly.
-  const allowed = ready && (state.mode === 'rule' || (state.mode !== null && coordinatedLayout(state)))
+export const hasNode = (state: ObservedVpnState, name: string | null) =>
+  typeof name === 'string' && state.providers.some(provider => provider.nodes.some(node => node.name === name))
+const independentGroup = (group: string) => ![GENERAL_GATE, AI_GATE, AI_NODES].some(name => name === group)
+function route(mode: ObservedVpnState['mode'], gate: GateState | null, on: string, off: string, ready: boolean, nodeReady: boolean, reason: RouteControl['reason']): RouteControl {
+  const allowed = ready && mode === 'rule'
+  const selected = allowed ? gate?.selected === on ? true : gate?.selected === off ? false : null : null
   return {
     selected, canEnable: allowed && nodeReady, canDisable: allowed,
     reason: !ready ? reason : !allowed ? 'mode' : !nodeReady ? 'node' : null,
   }
 }
-export function controlPolicy(state: Facts): { controls: Controls; enabled: boolean; aiEnabled: boolean } {
-  const general = route(state, state.generalGate, 'PROXY', 'DIRECT', generalReady(state), hasNode(state, state.activeProxy), state.group !== 'PROXY' ? 'group' : 'gate')
-  const ai = route(state, state.aiGate, 'AI-NODES', 'REJECT', aiReady(state), eligibleAi(state), 'gate')
+export function project(state: ObservedVpnState): Snapshot {
+  const {group,mode,activeProxy,activeDelay,providers,tunEnabled}=state
+  const candidates = independentGroup(group) && state.aiNodes
+    ? [...new Set(providers.filter(p => p.kind === 'subscription').flatMap(p => p.nodes.map(n => n.name)))].filter(name => state.aiNodes!.options.includes(name))
+    : []
+  const selected = state.aiNodes?.selected ?? null
+  const eligible = selected !== null && candidates.includes(selected)
+  const general = route(mode, state.generalGate, 'PROXY', 'DIRECT', group === 'PROXY' && exact(state.generalGate, 'PROXY', 'DIRECT'), hasNode(state, activeProxy), group !== 'PROXY' ? 'group' : 'gate')
+  const ai = route(mode, state.aiGate, 'AI-NODES', 'REJECT', independentGroup(group) && exact(state.aiGate, 'AI-NODES', 'REJECT'), eligible, independentGroup(group) ? 'gate' : 'group')
   return {
-    controls: {select: state.providers.some(provider => provider.nodes.length > 0), general, ai},
-    enabled: general.selected === true && hasNode(state, state.activeProxy),
-    aiEnabled: ai.selected === true && eligibleAi(state),
+    group, mode, activeProxy, activeDelay, providers, tunEnabled,
+    controls: {select: independentGroup(group) && providers.some(provider => provider.nodes.length > 0), general, ai},
+    aiSelection: {selected:eligible ? selected : null, candidates},
   }
 }
