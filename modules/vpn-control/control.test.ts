@@ -176,3 +176,22 @@ test('subscription member outside ordinary group is independently selectable for
   assert.equal(after.aiSelection.selected,B);assert.equal(after.activeProxy,A)
   assert.deepEqual(writes(f),['/proxies/AI-NODES'])
 })
+
+test('general direct remains available if compatible manual selector disappears; enable stays blocked',async t=>{
+  const f=await fixture();t.after(f.close)
+  for(const key of ['missingManual','malformedManual'] as const){
+    Object.assign(f.state,{missingManual:false,malformedManual:false,general:'PROXY'})
+    f.state[key]=true;f.state.calls.length=0
+    const before=await f.service.read(signal())
+    assert.equal(before.controls.select,false)
+    assert.equal(before.controls.general.canEnable,false)
+    assert.equal(before.controls.general.canDisable,true,'valid general gate can still select DIRECT')
+    await assert.rejects(f.service.power(true,signal()))
+    assert.equal((await f.service.power(false,signal())).controls.general.selected,false)
+    assert.deepEqual(writes(f),['/proxies/GENERAL-GATE'])
+  }
+  const custom=await fixture('CUSTOM');t.after(custom.close)
+  assert.equal((await custom.service.read(signal())).controls.general.canDisable,false)
+  await assert.rejects(custom.service.power(false,signal()))
+  assert.deepEqual(writes(custom),[])
+})
