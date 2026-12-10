@@ -1,4 +1,4 @@
-import { AI_GATE, GENERAL_GATE, text } from './contracts.ts'
+import { AI_GATE, GENERAL_GATE, gatesReady, subscriptionNode, text } from './contracts.ts'
 import type { Snapshot, VpnPort } from './contracts.ts'
 import { MihomoError } from 'mihomo-daemon/contracts'
 
@@ -6,7 +6,6 @@ type Effect = () => Promise<void>
 const invalid = (message: string): never => { throw new MihomoError('invalid', message) }
 const hasNode = (state: Snapshot, name: string | null) =>
   name !== null && state.providers.some(provider => provider.nodes.some(node => node.name === name))
-const hasOption = (state: Snapshot['generalGate'], name: string) => Boolean(state?.options.includes(name))
 
 /** One shared policy for gate-aware clients. The host owns command serialization. */
 export class VpnService {
@@ -16,8 +15,7 @@ export class VpnService {
   read(signal: AbortSignal): Promise<Snapshot> { return this.port.read(signal) }
 
   private requireGates(before: Snapshot) {
-    if (!hasOption(before.generalGate, 'PROXY') || !hasOption(before.generalGate, 'DIRECT') ||
-        !hasOption(before.aiGate, 'AI-NODES') || !hasOption(before.aiGate, 'REJECT') || !before.aiNodes)
+    if (!gatesReady(before))
       invalid('Группы маршрутизации VPN не настроены. Проверьте конфигурацию Mihomo.')
   }
 
@@ -47,7 +45,7 @@ export class VpnService {
     const before = await this.port.read(signal)
     this.requireGates(before)
     if (!hasNode(before, name)) invalid('Сервер отсутствует в ручной группе VPN')
-    const mirror = Boolean(before.aiNodes?.options.includes(name))
+    const mirror = subscriptionNode(before, name) && Boolean(before.aiNodes?.options.includes(name))
     const effects: Effect[] = []
     if (before.activeProxy !== name) effects.push(() => this.port.select(name, signal))
     if (mirror && before.aiProxy !== name) effects.push(() => this.port.selectAiNode(name, signal))
@@ -55,7 +53,7 @@ export class VpnService {
     this.restoreRule(before, effects, signal)
     return this.commit(effects, after =>
       after.mode === 'rule' && after.activeProxy === name && after.generalGate?.selected === 'PROXY' &&
-      (!mirror || after.aiProxy === name) && after.aiGate?.selected === before.aiGate?.selected, signal)
+      (mirror ? after.aiProxy === name : after.aiProxy === before.aiProxy) && after.aiGate?.selected === before.aiGate?.selected, signal)
   }
 
   async power(enabled: boolean, signal: AbortSignal): Promise<Snapshot> {
@@ -69,14 +67,14 @@ export class VpnService {
     this.restoreRule(before, effects, signal)
     return this.commit(effects, after =>
       after.mode === 'rule' && after.generalGate?.selected === target &&
-      after.aiGate?.selected === before.aiGate?.selected, signal)
+      after.aiGate?.selected === before.aiGate?.selected && after.activeProxy === before.activeProxy && after.aiProxy === before.aiProxy, signal)
   }
 
   async aiPower(enabled: boolean, signal: AbortSignal): Promise<Snapshot> {
     if (typeof enabled !== 'boolean') invalid('Некорректное состояние AI VPN')
     const before = await this.port.read(signal)
     this.requireGates(before)
-    if (enabled && (!before.aiNodes?.selected || !before.aiNodes.options.includes(before.aiNodes.selected)))
+    if (enabled && (!before.aiNodes?.selected || !before.aiNodes.options.includes(before.aiNodes.selected) || !subscriptionNode(before, before.aiNodes.selected)))
       invalid('Сначала выберите сервер из подписки для AI-трафика')
     const target = enabled ? 'AI-NODES' : 'REJECT'
     const effects: Effect[] = []
@@ -84,7 +82,7 @@ export class VpnService {
     this.restoreRule(before, effects, signal)
     return this.commit(effects, after =>
       after.mode === 'rule' && after.aiGate?.selected === target &&
-      after.generalGate?.selected === before.generalGate?.selected, signal)
+      after.generalGate?.selected === before.generalGate?.selected && after.activeProxy === before.activeProxy && after.aiProxy === before.aiProxy, signal)
   }
 
   probe(signal: AbortSignal): Promise<Record<string, number | null>> { return this.port.probe(signal) }

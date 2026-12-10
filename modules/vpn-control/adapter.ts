@@ -1,4 +1,4 @@
-import { AI_GATE, AI_NODES, GENERAL_GATE, delay, gateState, mode, node, providers, record, selector, text } from './contracts.ts'
+import { AI_GATE, AI_NODES, GENERAL_GATE, delay, gateState, gatesReady, mode, node, providers, record, selector, subscriptionNode, text } from './contracts.ts'
 import type { Snapshot, VpnPort } from './contracts.ts'
 import type { MihomoClient } from 'mihomo-daemon/client'
 
@@ -30,7 +30,7 @@ export class MihomoAdapter implements VpnPort {
       if (ungrouped.length) {
         let id = '__configured__'
         while (list.some(provider => provider.id === id)) id += '_'
-        list.push({ id, name: 'Другие серверы', nodes: ungrouped })
+        list.push({ id, name: 'Другие серверы', kind: 'configured', nodes: ungrouped })
       }
       const currentConfig = record(config)
       const currentMode = mode(currentConfig.mode)
@@ -39,14 +39,16 @@ export class MihomoAdapter implements VpnPort {
       const generalGate = gateState(proxies, GENERAL_GATE)
       const aiGate = gateState(proxies, AI_GATE)
       const aiNodes = gateState(proxies, AI_NODES)
-      const generalViaProxy = generalGate
-        ? generalGate.selected === 'PROXY'
-        : selected.selected !== null && selected.selected !== 'DIRECT'
+      const controlsReady = gatesReady({group, generalGate, aiGate, aiNodes})
+      const aiProxy = aiNodes?.selected ?? null
       return {
         issue: null, group, version: text(record(version).version), mode: currentMode,
-        enabled: currentMode === 'rule' && generalViaProxy,
+        enabled: controlsReady && currentMode === 'rule' && generalGate?.selected === 'PROXY' && currentNode !== undefined,
+        aiEnabled: controlsReady && currentMode === 'rule' && aiGate?.selected === 'AI-NODES' &&
+          aiProxy !== null && Boolean(aiNodes?.options.includes(aiProxy)) && subscriptionNode({providers:list}, aiProxy),
+        controlsReady,
         activeProxy: selected.selected, activeDelay: currentNode?.delay ?? null, providers: list,
-        generalGate, aiGate, aiNodes, aiProxy: aiNodes?.selected ?? null,
+        generalGate, aiGate, aiNodes, aiProxy,
         tunEnabled: typeof tun === 'boolean' ? tun : null,
       }
     } finally { abort.abort() }

@@ -8,7 +8,7 @@ import { MihomoAdapter, VpnService } from 'mihomo-daemon/vpn-control'
 const A='Demo / Unicode 🇫🇮', B='Demo B', STATIC='Local leaf'
 const signal=()=>new AbortController().signal
 async function fixture() {
-  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, missing:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
+  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, staticAi:false, missing:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
   const server=createServer(async (req,res)=>{
     const path=decodeURIComponent(req.url!.split('?')[0]!)
     const method=req.method!
@@ -29,7 +29,7 @@ async function fixture() {
     }
     const selector=(now:string|null,all:string[])=>({type:'Selector',now,all})
     const proxies:Record<string,unknown>={PROXY:selector(state.selected,[A,B,STATIC,'DIRECT','REJECT']),[STATIC]:{type:'Http',history:[]}}
-    if(!state.missing)Object.assign(proxies,{'GENERAL-GATE':selector(state.general,['PROXY','DIRECT']),'AI-GATE':selector(state.ai,['AI-NODES','REJECT']),'AI-NODES':selector(state.aiNode,[A,B])})
+    if(!state.missing)Object.assign(proxies,{'GENERAL-GATE':selector(state.general,['PROXY','DIRECT']),'AI-GATE':selector(state.ai,['AI-NODES','REJECT']),'AI-NODES':selector(state.aiNode,state.staticAi?[A,B,STATIC]:[A,B])})
     const values:Record<string,unknown>={
       '/version':{version:'1.0'},
       '/configs':{mode:state.mode,tun:{enable:true},secret:'synthetic-secret'},
@@ -89,5 +89,13 @@ test('lost acknowledgement reconciles observed state; no extra writes',async t=>
 test('latency probe does not mutate mode or gates; unknown stays null',async t=>{
   const f=await fixture();t.after(f.close)
   const delays=await f.service.probe(signal());assert.equal(delays[A],37);assert.equal(delays[B],null)
+  assert.ok(f.state.calls.every(c=>c.method==='GET'))
+})
+
+test('static proxy cannot be mirrored or enable AI even when misconfigured into AI-NODES',async t=>{
+  const f=await fixture();t.after(f.close);f.state.staticAi=true
+  await f.service.select(STATIC,signal());assert.equal(f.state.aiNode,A)
+  f.state.aiNode=STATIC;f.state.ai='REJECT';f.state.calls.length=0
+  await assert.rejects(f.service.aiPower(true,signal()))
   assert.ok(f.state.calls.every(c=>c.method==='GET'))
 })
