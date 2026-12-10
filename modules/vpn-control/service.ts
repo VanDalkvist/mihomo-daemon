@@ -1,4 +1,4 @@
-import type { ObservedVpnState, Snapshot, VpnPort } from './contracts.ts'
+import type { ObservedVpnState, Snapshot, VpnPort, ProbeResult } from './contracts.ts'
 import { project, hasNode } from './policy.ts'
 import { MihomoError } from 'mihomo-daemon/contracts'
 
@@ -63,5 +63,10 @@ export class VpnService {
     }, signal)
   }
 
-  probe(signal: AbortSignal): Promise<Record<string, number | null>> { return this.port.probe(signal) }
+  async probe(signal: AbortSignal): Promise<ProbeResult> {
+    let delays: Record<string, number | null>
+    try { delays = await this.port.probe(signal) }
+    catch (cause) { return {kind:'measurement_failed', cause, state:await this.read(signal)} }
+    return {kind:'measured', delays, state:await this.read(signal)}
+  }
 }

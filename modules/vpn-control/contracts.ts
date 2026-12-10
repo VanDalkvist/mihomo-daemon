@@ -1,22 +1,26 @@
 export type Mode = 'rule' | 'direct' | 'global'
 export type Node = { name: string; type: string; delay: number | null }
 export type Provider = { id: string; name: string; kind: 'subscription' | 'configured'; nodes: Node[] }
-export const GENERAL_GATE = 'GENERAL-GATE' as const
-export const AI_GATE = 'AI-GATE' as const
-export const AI_NODES = 'AI-NODES' as const
-export type GateState = { selected: string | null; options: string[] }
+export type ObservedRoute = {
+  label: string
+  selected: boolean | null
+  unavailable: 'gate' | 'group' | null
+}
 export type ObservedVpnState = {
   group: string
   mode: Mode
+  manualAvailable: boolean
   activeProxy: string | null
   activeDelay: number | null
   providers: Provider[]
-  generalGate: GateState | null
-  aiGate: GateState | null
-  aiNodes: GateState | null
+  general: ObservedRoute
+  ai: ObservedRoute
+  aiNodes: { selected: string | null; members: string[] } | null
+  subscriptionNodes: string[]
   tunEnabled: boolean | null
 }
 export type RouteControl = {
+  label: string
   selected: boolean | null
   canEnable: boolean
   canDisable: boolean
@@ -26,6 +30,9 @@ export type Snapshot = Pick<ObservedVpnState, 'group' | 'mode' | 'activeProxy' |
   controls: { select: boolean; general: RouteControl; ai: RouteControl }
   aiSelection: { selected: string | null; candidates: string[] }
 }
+export type ProbeResult =
+  | { kind: 'measured'; state: Snapshot; delays: Record<string, number | null> }
+  | { kind: 'measurement_failed'; state: Snapshot; cause: unknown }
 export type VpnPort = {
   read(signal: AbortSignal): Promise<ObservedVpnState>
   select(name: string, signal: AbortSignal): Promise<void>

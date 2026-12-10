@@ -8,7 +8,7 @@ import { MihomoAdapter, VpnService } from 'mihomo-daemon/vpn-control'
 const A='Demo / Unicode 🇫🇮', B='Demo B', STATIC='Local leaf'
 const signal=()=>new AbortController().signal
 async function fixture(group='PROXY') {
-  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, staticAi:false, missing:false, missingGeneral:false, missingAi:false, missingNodes:false, malformedAi:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
+  const state={mode:'rule', selected:A as string|null, general:'PROXY', ai:'AI-NODES', aiNode:A, staticAi:false, missing:false, missingManual:false,malformedManual:false,disjoint:false,missingGeneral:false, missingAi:false, missingNodes:false, malformedAi:false, fail:'', lost:'', calls:[] as {method:string,path:string,body:unknown}[]}
   const server=createServer(async (req,res)=>{
     const path=decodeURIComponent(req.url!.split('?')[0]!)
     const method=req.method!
@@ -28,8 +28,10 @@ async function fixture(group='PROXY') {
       res.writeHead(204).end();return
     }
     const selector=(now:string|null,all:string[])=>({type:'Selector',now,all})
-    const proxies:Record<string,unknown>={PROXY:selector(state.selected,[A,B,STATIC,'DIRECT','REJECT']),CUSTOM:selector(state.selected,[A,B,STATIC]),[STATIC]:{type:'Http',history:[]}}
+    const proxies:Record<string,unknown>={PROXY:selector(state.selected,state.disjoint?[A]:[A,B,STATIC,'DIRECT','REJECT']),CUSTOM:selector(state.selected,[A,B,STATIC]),[STATIC]:{type:'Http',history:[]}}
     if(!state.missing)Object.assign(proxies,{'GENERAL-GATE':selector(state.general,['PROXY','DIRECT']),'AI-GATE':selector(state.ai,['AI-NODES','REJECT']),'AI-NODES':selector(state.aiNode,state.staticAi?[A,B,STATIC]:[A,B])})
+    if(state.missingManual)delete proxies.PROXY
+    if(state.malformedManual)proxies.PROXY={type:'URLTest',all:[A],now:A}
     if(state.missingGeneral)delete proxies['GENERAL-GATE']
     if(state.missingAi)delete proxies['AI-GATE']
     if(state.missingNodes)delete proxies['AI-NODES']
@@ -108,7 +110,7 @@ test('lost acknowledgement reconciles observed state; no extra writes',async t=>
 })
 test('latency probe does not mutate mode or gates; unknown stays null',async t=>{
   const f=await fixture();t.after(f.close)
-  const delays=await f.service.probe(signal());assert.equal(delays[A],37);assert.equal(delays[B],null)
+  const result=await f.service.probe(signal());assert.equal(result.kind,'measured');if(result.kind!=='measured')throw Error('measurement failed');assert.equal(result.delays[A],37);assert.equal(result.delays[B],null);assert.equal(result.state.activeProxy,A)
   assert.deepEqual(writes(f),[])
 })
 test('malformed optional gate leaves independent manual and general control usable',async t=>{
@@ -151,4 +153,26 @@ test('same explicit state is a read-only no-op',async t=>{
   const f=await fixture();t.after(f.close)
   await f.service.select(A,signal());await f.service.selectAi(A,signal());await f.service.power(true,signal());await f.service.aiPower(true,signal())
   assert.deepEqual(writes(f),[])
+})
+
+test('AI disable survives missing or malformed ordinary selector and ordinary select stays blocked',async t=>{
+  const f=await fixture();t.after(f.close)
+  for(const key of ['missingManual','malformedManual'] as const){
+    f.state.missingManual=false;f.state.malformedManual=false;f.state[key]=true;f.state.ai='AI-NODES';f.state.calls.length=0
+    const before=await f.service.read(signal())
+    assert.equal(before.controls.select,false);assert.equal(before.controls.general.canEnable,false);assert.equal(before.controls.ai.canDisable,true)
+    await assert.rejects(f.service.select(A,signal()))
+    assert.equal((await f.service.aiPower(false,signal())).controls.ai.selected,false)
+    assert.deepEqual(writes(f),['/proxies/AI-GATE'])
+  }
+})
+test('subscription member outside ordinary group is independently selectable for AI',async t=>{
+  const f=await fixture();t.after(f.close);f.state.disjoint=true
+  const before=await f.service.read(signal())
+  assert.ok(!before.providers.some(p=>p.nodes.some(n=>n.name===B)))
+  assert.ok(before.aiSelection.candidates.includes(B))
+  await assert.rejects(f.service.select(B,signal()))
+  const after=await f.service.selectAi(B,signal())
+  assert.equal(after.aiSelection.selected,B);assert.equal(after.activeProxy,A)
+  assert.deepEqual(writes(f),['/proxies/AI-NODES'])
 })
