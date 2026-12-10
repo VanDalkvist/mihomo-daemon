@@ -119,7 +119,7 @@ export class MihomoAdapter implements VpnPort {
       return {
         group, mode: currentMode, manualAvailable: selected !== null,
         activeProxy: selected?.selected ?? null, activeDelay: currentNode?.delay ?? null, providers: list,
-        general: observedRoute(groups, GENERAL, group === GENERAL.on && selected !== null),
+        general: observedRoute(groups, GENERAL, group === GENERAL.on),
         ai: observedRoute(groups, AI, independent),
         aiNodes, subscriptionNodes: subscriptions.flatMap(p => p.nodes.map(n => n.name)),
         tunEnabled: typeof tun === 'boolean' ? tun : null,
