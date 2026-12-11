@@ -24,7 +24,7 @@ export class MihomoClient {
       })
       if (response.status === 401 || response.status === 403)
         throw new MihomoError('auth', 'Mihomo требует авторизацию; проверьте MIHOMO_API_SECRET в ~/Projects/.env')
-      if (!response.ok) throw new MihomoError('api', `Mihomo: HTTP ${response.status}`)
+      if (!response.ok) throw new MihomoError('api', `Mihomo: HTTP ${response.status}`, {status: response.status})
       if (response.status === 204) return null
       const reader = response.body?.getReader()
       if (!reader) throw new MihomoError('invalid', 'Mihomo вернул пустой ответ')

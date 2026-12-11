@@ -1,5 +1,5 @@
 export type Mode = 'rule' | 'direct' | 'global'
-export type Node = { name: string; type: string; delay: number | null }
+export type Node = { name: string; type: string; delay: number | null; measuredAt?: number }
 export type Provider = { id: string; name: string; kind: 'subscription' | 'configured'; refreshable?: boolean; nodes: Node[] }
 export type ObservedRoute = {
   label: string
@@ -40,13 +40,13 @@ export type VpnPort = {
   setGeneralRoute(enabled: boolean, signal: AbortSignal): Promise<void>
   setAiRoute(enabled: boolean, signal: AbortSignal): Promise<void>
   refreshProvider(id: string, signal: AbortSignal): Promise<void>
-  measureNode(name: string, signal: AbortSignal): Promise<number | null>
+  measureNode(name: string, signal: AbortSignal, providerId?: string): Promise<number | null>
   probe(signal: AbortSignal): Promise<Record<string, number | null>>
 }
 
 // A sampled HTTPS check of the selected concrete node and Mihomo DIRECT outbound.
 // This does not establish that all OS traffic uses either path.
-export type HealthSample = {selected: string | null; delay: number | null; node: 'ok' | 'failed' | 'unknown'; direct: 'ok' | 'failed' | 'unknown'}
+export type HealthSample = {selected: string | null; delay: number | null; node: 'ok' | 'failed' | 'unknown'; direct: 'ok' | 'failed' | 'unknown'; nodeReason?: string; directReason?: string}
 export type HealthResult = {state: Snapshot; health: HealthSample}
 
 export type RefreshOutcome = {id:string; status:'updated'|'unconfirmed'|'not-attempted'}

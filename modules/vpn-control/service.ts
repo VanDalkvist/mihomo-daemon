@@ -86,23 +86,41 @@ export class VpnService {
   async health(signal: AbortSignal): Promise<HealthResult> {
     const before = await this.port.read(signal)
     const selected = before.manualAvailable && hasNode(before, before.activeProxy) ? before.activeProxy : null
+    const owners = (state: ObservedVpnState, name: string | null) =>
+      name === null ? [] : state.providers.filter(p => p.nodes.some(n => n.name === name))
+    const sources = owners(before, selected)
+    const source = sources.length === 1 ? sources[0] : null
     const [direct, measured] = await Promise.allSettled([
       this.port.measureNode('DIRECT', signal),
-      selected === null ? Promise.resolve(null) : this.port.measureNode(selected, signal),
+      source && selected !== null ? this.port.measureNode(selected, signal, source.kind === 'subscription' ? source.id : undefined) : Promise.resolve(null),
     ])
     const after = await this.port.read(signal)
     const state = project(after)
-    const same = selected !== null && after.group === before.group && after.activeProxy === selected && after.manualAvailable && hasNode(after, selected)
-    const nodeDelay = same && measured.status === 'fulfilled' ? measured.value : null
+    const afterSelected = after.manualAvailable && hasNode(after, after.activeProxy) ? after.activeProxy : null
+    const afterOwners = owners(after, afterSelected)
+    const same = source !== null && selected === afterSelected && after.group === before.group && afterOwners.length === 1 &&
+      afterOwners[0].id === source.id && afterOwners[0].kind === source.kind
+    const outcome = (result: PromiseSettledResult<number | null>): {status:'ok'|'failed'|'unknown'; delay:number|null; reason?:string} => {
+      if (result.status === 'fulfilled') return result.value === null ? {status:'failed',delay:null} : {status:'ok',delay:result.value}
+      const error = result.reason
+      if (error instanceof MihomoError) {
+        if (error.status === 503 || error.status === 504) return {status:'failed',delay:null,reason:'test'}
+        return {status:'unknown',delay:null,reason:error.status === 404 ? 'endpoint' : error.code}
+      }
+      return {status:'unknown',delay:null,reason:'unavailable'}
+    }
+    const node = same ? outcome(measured) : {status:'unknown' as const,delay:null,reason:selected !== null && sources.length > 1 ? 'ambiguous' : undefined}
+    const directResult = outcome(direct)
     return {state, health:{
-      selected: after.manualAvailable && hasNode(after, after.activeProxy) ? after.activeProxy : null,
-      delay: nodeDelay,
-      node: same ? nodeDelay !== null ? 'ok' : 'failed' : 'unknown',
-      direct: direct.status === 'fulfilled' && direct.value !== null ? 'ok' : 'failed',
+      selected: afterSelected, delay: node.delay, node: node.status, direct: directResult.status,
+      ...(node.reason ? {nodeReason:node.reason} : {}),
+      ...(directResult.reason ? {directReason:directResult.reason} : {}),
     }}
   }
 
   async probe(signal: AbortSignal): Promise<ProbeResult> {
+    const before = await this.port.read(signal)
+    if (!before.manualAvailable) invalid('Массовый пинг требует независимой ручной группы')
     let delays: Record<string, number | null>
     try { delays = await this.port.probe(signal) }
     catch (cause) { return {kind:'measurement_failed', cause, state:await this.read(signal)} }

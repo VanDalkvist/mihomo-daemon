@@ -30,10 +30,13 @@ function node(value: unknown): Node {
     throw new VpnError('invalid', 'Mihomo вернул некорректную историю задержек')
   const history = raw.history as unknown[] | undefined
   const last = history?.at(-1)
+  const sample = last === undefined ? null : record(last)
+  const measuredAt = typeof sample?.time === 'string' ? Date.parse(sample.time) : NaN
   return {
     name: text(raw.name),
     type: text(raw.type),
-    delay: last === undefined ? null : delay(record(last).delay),
+    delay: sample === null ? null : delay(sample.delay),
+    ...(Number.isFinite(measuredAt) ? {measuredAt} : {}),
   }
 }
 
@@ -147,9 +150,11 @@ export class MihomoAdapter implements VpnPort {
     await this.client.request('/providers/proxies/' + encodeURIComponent(id), signal, 'PUT', undefined, 20000)
   }
 
-  async measureNode(name: string, signal: AbortSignal): Promise<number | null> {
+  async measureNode(name: string, signal: AbortSignal, providerId?: string): Promise<number | null> {
     const url = encodeURIComponent('https://www.gstatic.com/generate_204')
-    const raw = record(await this.client.request(`/proxies/${encodeURIComponent(name)}/delay?timeout=3000&url=${url}&expected=204`, signal))
+    const encoded = encodeURIComponent(name)
+    const path = providerId === undefined ? `/proxies/${encoded}/delay` : `/providers/proxies/${encodeURIComponent(providerId)}/${encoded}/healthcheck`
+    const raw = record(await this.client.request(`${path}?timeout=3000&url=${url}&expected=204`, signal))
     return delay(raw.delay)
   }
 
