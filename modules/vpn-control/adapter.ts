@@ -54,7 +54,7 @@ function providers(value: unknown): Provider[] {
     const nodes = provider.proxies.map(node).filter(n =>
       !excluded.has(n.name) && !['dns', 'compatible', 'direct', 'reject', 'reject-drop', 'selector', 'urltest', 'fallback', 'loadbalance', 'relay'].includes(n.type.toLowerCase()),
     )
-    return [{ id: text(id), name: provider.name === undefined ? text(id) : text(provider.name), kind: 'subscription' as const, nodes: [...new Map(nodes.map(n => [n.name, n])).values()] }]
+    return [{ id: text(id), name: provider.name === undefined ? text(id) : text(provider.name), kind: 'subscription' as const, ...(provider.vehicleType === 'HTTP' ? {refreshable:true} : {}), nodes: [...new Map(nodes.map(n => [n.name, n])).values()] }]
   })
 }
 
@@ -141,6 +141,10 @@ export class MihomoAdapter implements VpnPort {
 
   async selectAiNode(name: string, signal: AbortSignal): Promise<void> {
     await this.client.request('/proxies/' + AI_SELECTOR, signal, 'PUT', { name })
+  }
+
+  async refreshProvider(id: string, signal: AbortSignal): Promise<void> {
+    await this.client.request('/providers/proxies/' + encodeURIComponent(id), signal, 'PUT', undefined, 20000)
   }
 
   async measureNode(name: string, signal: AbortSignal): Promise<number | null> {

@@ -1,6 +1,6 @@
 export type Mode = 'rule' | 'direct' | 'global'
 export type Node = { name: string; type: string; delay: number | null }
-export type Provider = { id: string; name: string; kind: 'subscription' | 'configured'; nodes: Node[] }
+export type Provider = { id: string; name: string; kind: 'subscription' | 'configured'; refreshable?: boolean; nodes: Node[] }
 export type ObservedRoute = {
   label: string
   selected: boolean | null
@@ -39,6 +39,7 @@ export type VpnPort = {
   selectAiNode(name: string, signal: AbortSignal): Promise<void>
   setGeneralRoute(enabled: boolean, signal: AbortSignal): Promise<void>
   setAiRoute(enabled: boolean, signal: AbortSignal): Promise<void>
+  refreshProvider?(id: string, signal: AbortSignal): Promise<void>
   measureNode(name: string, signal: AbortSignal): Promise<number | null>
   probe(signal: AbortSignal): Promise<Record<string, number | null>>
 }
@@ -47,3 +48,6 @@ export type VpnPort = {
 // This does not establish that all OS traffic uses either path.
 export type HealthSample = {selected: string | null; delay: number | null; node: 'ok' | 'failed' | 'unknown'; direct: 'ok' | 'failed' | 'unknown'}
 export type HealthResult = {state: Snapshot; health: HealthSample}
+
+export type RefreshOutcome = {id:string; status:'updated'|'unconfirmed'|'not-attempted'}
+export type RefreshResult = {state:Snapshot|null; outcomes:RefreshOutcome[]}

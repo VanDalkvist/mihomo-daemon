@@ -11,3 +11,5 @@ Follow workspace arch rules and independent review gates. main plus annotated ch
 
 ## VPN control
 `modules/vpn-control/index.ts` owns the host-neutral VPN control contract. The service depends on its semantic VpnPort, the adapter translates public Mihomo API calls, and callers compose both with the existing server-only transport. Read paths are GET-only; explicit commands target exactly one existing manual selector. Gate actions require Rule; no global mode changes, implicit activation, profile/YAML change, TUN mutation or daemon lifecycle operation. Hammerspoon is the maintained consumer; Ultimate integrations are retired. Hosts own queueing and UI. See README and the module's scripted HTTP tests.
+
+Explicit subscription refresh is owner-authorized: only HTTP provider IDs from a fresh inventory, bounded PUT per provider, no automatic retries or selector writes, then readback and per-provider outcome. Read and probe paths remain GET-only.

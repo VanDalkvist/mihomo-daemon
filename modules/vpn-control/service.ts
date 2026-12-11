@@ -1,4 +1,4 @@
-import type { ObservedVpnState, Snapshot, VpnPort, ProbeResult, HealthResult } from './contracts.ts'
+import type { ObservedVpnState, Snapshot, VpnPort, ProbeResult, HealthResult, RefreshResult, RefreshOutcome } from './contracts.ts'
 import { project, hasNode } from './policy.ts'
 import { MihomoError } from 'mihomo-daemon/contracts'
 
@@ -61,6 +61,26 @@ export class VpnService {
       const observed = state.controls[kind]
       return state.group === before.group && observed.selected === enabled && (enabled ? observed.canEnable : observed.canDisable)
     }, signal)
+  }
+
+  async refreshSubscriptions(id: string | null, signal: AbortSignal): Promise<RefreshResult> {
+    const before = await this.port.read(signal)
+    const eligible = before.providers.filter(p => p.refreshable === true && (id === null || p.id === id))
+    if (!eligible.length || !this.port.refreshProvider) invalid('Нет доступных HTTP-подписок')
+    const refresh = this.port.refreshProvider!.bind(this.port)
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(25000)])
+    const outcomes: RefreshOutcome[] = eligible.map(p => ({id:p.id,status:'not-attempted'}))
+    let next = 0
+    await Promise.all(Array.from({length:Math.min(4, eligible.length)}, async () => {
+      while (!deadline.aborted && next < eligible.length) {
+        const i = next++
+        try { await refresh(eligible[i].id, deadline); outcomes[i].status = 'updated' }
+        catch { outcomes[i].status = 'unconfirmed' }
+      }
+    }))
+    let state: Snapshot | null = null
+    try { state = await this.read(signal) } catch {}
+    return {state, outcomes}
   }
 
   async health(signal: AbortSignal): Promise<HealthResult> {

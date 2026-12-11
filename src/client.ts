@@ -10,8 +10,8 @@ export class MihomoClient {
     this.connection = connection; this.fetcher = fetcher; this.timeoutMs = timeoutMs
   }
 
-  async request(path: string, signal: AbortSignal, method = 'GET', body?: unknown): Promise<unknown> {
-    const deadline = AbortSignal.timeout(this.timeoutMs)
+  async request(path: string, signal: AbortSignal, method = 'GET', body?: unknown, timeoutMs = this.timeoutMs): Promise<unknown> {
+    const deadline = AbortSignal.timeout(timeoutMs)
     const combined = AbortSignal.any([signal, deadline])
     try {
       const response = await this.fetcher(this.connection.baseUrl + path, {
