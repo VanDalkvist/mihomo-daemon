@@ -5,7 +5,7 @@ import { MihomoError } from 'mihomo-daemon/contracts'
 
 const names=['🇫🇮 A / test','B']
 const signal=AbortSignal.timeout(10000)
-function fixture({changed=false,nodeStatus=200,directStatus=200,noSelection=false,configured=false,duplicate=false}={}){
+function fixture({changed=false,nodeStatus=200,directStatus=200,noSelection=false,configured=false,duplicate=false,malformed=false}={}){
   const requests: string[]=[]
   let reads=0
   const p='provider / 日本語'
@@ -15,7 +15,7 @@ function fixture({changed=false,nodeStatus=200,directStatus=200,noSelection=fals
     if(path==='/configs')return {mode:'rule',tun:{enable:true}}
     if(path==='/proxies'){reads++;return {proxies:{PROXY:{type:'Selector',all:names,now:noSelection?null:changed&&reads>1?'B':names[0]},...(configured?{[names[0]]:node(names[0])}:{})}}}
     if(path==='/providers/proxies')return {providers:configured?{}:{[p]:{name:'demo',vehicleType:'HTTP',proxies:names.map(node)},...(duplicate?{other:{vehicleType:'HTTP',proxies:[node(names[0])]}}:{})}}
-    const answer=(status:number,delay:number)=>{if(status!==200)throw new MihomoError('api','fixture HTTP failure',{status});return {delay}}
+    const answer=(status:number,delay:number)=>{if(status!==200)throw new MihomoError('api','fixture HTTP failure',{status});return malformed&&delay===415?{}:{delay}}
     if(path.startsWith('/proxies/DIRECT/delay?'))return answer(directStatus,12)
     if(path.startsWith('/providers/proxies/'+encodeURIComponent(p)+'/'+encodeURIComponent(names[0])+'/healthcheck?'))return answer(nodeStatus,415)
     if(path.startsWith('/proxies/'+encodeURIComponent(names[0])+'/delay?'))return answer(configured?nodeStatus:404,415)
@@ -41,4 +41,8 @@ test('actual native test statuses 503/504 vs endpoint 404, direct independent, s
   const f=fixture({noSelection:true});assert.deepEqual((await f.service.health(signal)).health,{selected:null,delay:null,node:'unknown',direct:'ok'})
   const ambiguous=fixture({duplicate:true});assert.equal((await ambiguous.service.health(signal)).health.nodeReason,'ambiguous')
   assert.ok(!ambiguous.requests.some(p=>p.includes('/healthcheck?')))
+})
+
+test('malformed successful response cannot be interpreted as a confirmed failed network test',async()=>{
+  assert.deepEqual((await fixture({malformed:true}).service.health(signal)).health,{selected:names[0],delay:null,node:'unknown',direct:'ok',nodeReason:'invalid'})
 })

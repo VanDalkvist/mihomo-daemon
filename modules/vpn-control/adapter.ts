@@ -155,7 +155,9 @@ export class MihomoAdapter implements VpnPort {
     const encoded = encodeURIComponent(name)
     const path = providerId === undefined ? `/proxies/${encoded}/delay` : `/providers/proxies/${encodeURIComponent(providerId)}/${encoded}/healthcheck`
     const raw = record(await this.client.request(`${path}?timeout=3000&url=${url}&expected=204`, signal))
-    return delay(raw.delay)
+    const measured = delay(raw.delay)
+    if (measured === null) throw new VpnError('invalid', 'Некорректный результат проверки задержки Mihomo')
+    return measured
   }
 
   async probe(signal: AbortSignal): Promise<Record<string, number | null>> {
