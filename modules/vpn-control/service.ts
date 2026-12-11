@@ -66,15 +66,15 @@ export class VpnService {
   async refreshSubscriptions(id: string | null, signal: AbortSignal): Promise<RefreshResult> {
     const before = await this.port.read(signal)
     const eligible = before.providers.filter(p => p.refreshable === true && (id === null || p.id === id))
-    if (!eligible.length || !this.port.refreshProvider) invalid('Нет доступных HTTP-подписок')
-    const refresh = this.port.refreshProvider!.bind(this.port)
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(25000)])
+    if (!eligible.length) invalid('Нет доступных HTTP-подписок')
+    // Reserve five seconds for each inventory read within the 33s helper deadline.
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(20000)])
     const outcomes: RefreshOutcome[] = eligible.map(p => ({id:p.id,status:'not-attempted'}))
     let next = 0
     await Promise.all(Array.from({length:Math.min(4, eligible.length)}, async () => {
       while (!deadline.aborted && next < eligible.length) {
         const i = next++
-        try { await refresh(eligible[i].id, deadline); outcomes[i].status = 'updated' }
+        try { await this.port.refreshProvider(eligible[i].id, deadline); outcomes[i].status = 'updated' }
         catch { outcomes[i].status = 'unconfirmed' }
       }
     }))

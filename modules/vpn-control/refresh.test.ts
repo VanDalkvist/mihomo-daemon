@@ -30,3 +30,17 @@ test('refresh validates HTTP provider ids, encodes paths, rereads changed member
   assert.deepEqual((await service.refreshSubscriptions(p,signal)).outcomes,[{id:p,status:'updated'}])
   assert.equal(calls.filter(c=>c.method==='PUT').length,1)
 })
+
+test('refresh never replays requests, preserves attempt receipt if readback fails',async()=>{
+  let reads=0, writes=0
+  const client={connection:{group:'PROXY',baseUrl:'http://127.0.0.1:9090',secret:''},async request(path:string,_signal:AbortSignal,method='GET'){
+    if(method==='PUT'){writes++;return null}
+    if(path==='/configs'){if(++reads>1)throw Error('readback unavailable');return {mode:'rule',tun:{enable:true}}}
+    if(path==='/proxies')return {proxies:{PROXY:{type:'Selector',now:'A',all:['A']}}}
+    if(path==='/providers/proxies')return {providers:{demo:{vehicleType:'HTTP',proxies:[{name:'A',type:'Vless'}]}}}
+    throw Error('unexpected path')
+  }}
+  const service=new VpnService(new MihomoAdapter(client))
+  assert.deepEqual(await service.refreshSubscriptions(null,AbortSignal.timeout(10000)),{state:null,outcomes:[{id:'demo',status:'updated'}]})
+  assert.equal(writes,1)
+})

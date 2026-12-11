@@ -39,7 +39,7 @@ export type VpnPort = {
   selectAiNode(name: string, signal: AbortSignal): Promise<void>
   setGeneralRoute(enabled: boolean, signal: AbortSignal): Promise<void>
   setAiRoute(enabled: boolean, signal: AbortSignal): Promise<void>
-  refreshProvider?(id: string, signal: AbortSignal): Promise<void>
+  refreshProvider(id: string, signal: AbortSignal): Promise<void>
   measureNode(name: string, signal: AbortSignal): Promise<number | null>
   probe(signal: AbortSignal): Promise<Record<string, number | null>>
 }
