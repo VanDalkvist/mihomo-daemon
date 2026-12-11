@@ -143,6 +143,12 @@ export class MihomoAdapter implements VpnPort {
     await this.client.request('/proxies/' + AI_SELECTOR, signal, 'PUT', { name })
   }
 
+  async measureNode(name: string, signal: AbortSignal): Promise<number | null> {
+    const url = encodeURIComponent('https://www.gstatic.com/generate_204')
+    const raw = record(await this.client.request(`/proxies/${encodeURIComponent(name)}/delay?timeout=3000&url=${url}&expected=204`, signal))
+    return delay(raw.delay)
+  }
+
   async probe(signal: AbortSignal): Promise<Record<string, number | null>> {
     const group = encodeURIComponent(this.client.connection.group)
     const url = encodeURIComponent('https://www.gstatic.com/generate_204')

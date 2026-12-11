@@ -1,4 +1,4 @@
-import type { ObservedVpnState, Snapshot, VpnPort, ProbeResult } from './contracts.ts'
+import type { ObservedVpnState, Snapshot, VpnPort, ProbeResult, HealthResult } from './contracts.ts'
 import { project, hasNode } from './policy.ts'
 import { MihomoError } from 'mihomo-daemon/contracts'
 
@@ -61,6 +61,25 @@ export class VpnService {
       const observed = state.controls[kind]
       return state.group === before.group && observed.selected === enabled && (enabled ? observed.canEnable : observed.canDisable)
     }, signal)
+  }
+
+  async health(signal: AbortSignal): Promise<HealthResult> {
+    const before = await this.port.read(signal)
+    const selected = before.manualAvailable && hasNode(before, before.activeProxy) ? before.activeProxy : null
+    const [direct, measured] = await Promise.allSettled([
+      this.port.measureNode('DIRECT', signal),
+      selected === null ? Promise.resolve(null) : this.port.measureNode(selected, signal),
+    ])
+    const after = await this.port.read(signal)
+    const state = project(after)
+    const same = selected !== null && after.group === before.group && after.activeProxy === selected && after.manualAvailable && hasNode(after, selected)
+    const nodeDelay = same && measured.status === 'fulfilled' ? measured.value : null
+    return {state, health:{
+      selected: after.manualAvailable && hasNode(after, after.activeProxy) ? after.activeProxy : null,
+      delay: nodeDelay,
+      node: same ? nodeDelay !== null ? 'ok' : 'failed' : 'unknown',
+      direct: direct.status === 'fulfilled' && direct.value !== null ? 'ok' : 'failed',
+    }}
   }
 
   async probe(signal: AbortSignal): Promise<ProbeResult> {
